@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- screen-capture viewfinder corners -->
+    <path
+        android:pathData="M30,42 V34 A4,4 0 0 1 34,30 H42 M66,30 H74 A4,4 0 0 1 78,34 V42 M78,66 V74 A4,4 0 0 1 74,78 H66 M42,78 H34 A4,4 0 0 1 30,74 V66"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="78"
+                android:endY="78"
+                android:startX="30"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#FF22D3EE" android:offset="0" />
+                <item android:color="#FF2F80FF" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- lens ring -->
+    <path
+        android:pathData="M54,37 A17,17 0 1 1 54,71 A17,17 0 1 1 54,37 Z"
+        android:strokeAlpha="0.92"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.4" />
+
+    <!-- record dot -->
+    <path android:pathData="M54,42.5 A11.5,11.5 0 1 1 54,65.5 A11.5,11.5 0 1 1 54,42.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="50"
+                android:centerY="49"
+                android:gradientRadius="17"
+                android:type="radial">
+                <item android:color="#FFFF7C89" android:offset="0" />
+                <item android:color="#FFFF2E43" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- soft highlight on the dot -->
+    <group
+        android:pivotX="50"
+        android:pivotY="49.5"
+        android:rotation="-28">
+        <path
+            android:fillAlpha="0.38"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M45.6,49.5 A4.4,2.5 0 1 1 54.4,49.5 A4.4,2.5 0 1 1 45.6,49.5 Z" />
+    </group>
+</vector>
