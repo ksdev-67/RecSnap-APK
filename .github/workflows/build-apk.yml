@@ -22,26 +22,44 @@ jobs:
       # Works whether the project is at the top of the repo or inside a folder (e.g. RecSnap-1.0.0V)
       - name: Find the Android project folder
         run: |
-          SETTINGS=$(find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "*/.git/*" | head -n 1)
+          SETTINGS=$(find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "*/.git/*" -print -quit)
           if [ -z "$SETTINGS" ]; then
             echo "::error::settings.gradle.kts not found. Upload the whole RecSnap project (the folder that contains app/ and settings.gradle.kts)."
+            echo "Files in the repo:"
+            find . -maxdepth 3 -not -path "./.git/*" | head -n 60
             exit 1
           fi
           DIR=$(dirname "$SETTINGS")
           echo "Project folder: $DIR"
+          ls -la "$DIR"
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK platform and build tools
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+      # The GitHub runner already ships the Android SDK (platform 35 + build-tools 35).
+      # This step only checks it, accepts the licenses, and installs anything that is missing.
+      - name: Check the Android SDK
+        run: |
+          if [ -z "$ANDROID_HOME" ]; then
+            ANDROID_HOME=/usr/local/lib/android/sdk
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then
+            yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+            if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+              "$SDKM" --install "platforms;android-35" "build-tools;35.0.0" \
+                || echo "::warning::sdkmanager could not install SDK 35, Gradle will try to download it itself"
+            fi
+          else
+            echo "No sdkmanager found, Gradle will download the SDK parts it needs"
+          fi
 
       # Installs Gradle 8.9 itself, so the build does not depend on the uploaded wrapper files
       - name: Set up Gradle 8.9 (with cache)
@@ -78,14 +96,52 @@ jobs:
 
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon --stacktrace assembleRelease
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain assembleRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      # If the build fails, this puts the real error on the run's summary page (red "Build error" boxes)
+      - name: Show the real error
+        if: failure()
+        run: |
+          set +e
+          LOG="$RUNNER_TEMP/build.log"
+          if [ ! -f "$LOG" ]; then
+            echo "The failure happened before the Gradle build - open the red step above to see its message."
+            exit 0
+          fi
+          SHORT='s#file://[^ ]*/ks/dev/recsnap/app/##'
+          {
+            echo "### Why the build failed"
+            echo '```'
+            grep -A8 'What went wrong' "$LOG" | head -n 30
+            grep -E '^e: |error:|AAPT' "$LOG" | sed -E "$SHORT" | sort -u | head -n 40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^e: |error:|AAPT' "$LOG" | sed -E "$SHORT" | sort -u | head -n 8 | while IFS= read -r line; do
+            line=${line//%/%25}
+            echo "::error title=Build error::${line}"
+          done
+          WENT=$(grep -A6 'What went wrong' "$LOG" | head -n 10 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          if [ -n "$WENT" ]; then echo "::error title=Gradle says::${WENT}"; fi
+          exit 0
+
+      - name: Upload the full build log (only when it failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
 
       - name: Collect APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts || echo "1.0.0")
+          APK=$(find app/build/outputs/apk -name '*.apk' -print -quit)
+          if [ -z "$APK" ]; then echo "::error::No APK was produced"; exit 1; fi
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/RecSnap-${VERSION}.apk"
+          cp "$APK" "dist/RecSnap-${VERSION}.apk"
           ls -lh dist
 
       - name: Upload APK artifact
