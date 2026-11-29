@@ -1,0 +1,146 @@
+name: Build RecSnap for Windows
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # lets the workflow attach the .exe to a GitHub Release when you push a tag like v1.0.0
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Works whether the Windows project is at the top of the repo or inside a folder (e.g. RecSnap-Windows)
+      - name: Find the Windows project folder
+        run: |
+          $proj = Get-ChildItem -Path . -Recurse -Depth 4 -Filter RecSnap.csproj -File | Select-Object -First 1
+          if (-not $proj) {
+            Write-Host "::error::RecSnap.csproj not found. Upload the whole RecSnap-Windows folder (the one that contains RecSnap.csproj)."
+            Get-ChildItem -Path . -Depth 2 | Select-Object -First 60 | ForEach-Object { Write-Host $_.FullName }
+            exit 1
+          }
+          $dir = $proj.DirectoryName
+          Write-Host "Project folder: $dir"
+          Get-ChildItem $dir | ForEach-Object { Write-Host "  $($_.Name)" }
+          "PROJECT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      # FFmpeg is the recording engine. It goes into the portable zip so the app works with no extra download.
+      - name: Download FFmpeg
+        run: |
+          $urls = @(
+            'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+            'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+          )
+          $out = Join-Path $env:RUNNER_TEMP 'ffmpeg.exe'
+          foreach ($u in $urls) {
+            try {
+              Write-Host "Downloading $u"
+              $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+              $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg_x'
+              if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+              Invoke-WebRequest -Uri $u -OutFile $zip -UseBasicParsing
+              Expand-Archive -Path $zip -DestinationPath $dir -Force
+              $exe = Get-ChildItem -Path $dir -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+              if ($exe) { Copy-Item $exe.FullName $out -Force; break }
+            } catch {
+              Write-Host "Download failed: $($_.Exception.Message)"
+            }
+          }
+          if (Test-Path $out) {
+            & $out -hide_banner -version | Select-Object -First 1
+            $has = (& $out -hide_banner -filters 2>&1 | Select-String 'ddagrab')
+            if ($has) { Write-Host "ddagrab (GPU screen capture) is available" } else { Write-Host "::warning::this FFmpeg has no ddagrab, RecSnap will use the slower gdigrab capture" }
+          } else {
+            Write-Host "::warning::Could not download FFmpeg. The portable zip will not include it - the app downloads it on first run instead."
+          }
+
+      - name: Build RecSnap.exe
+        run: |
+          dotnet publish "$env:PROJECT_DIR/RecSnap.csproj" -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+            -o "$env:PROJECT_DIR/publish" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # If the build fails, this puts the real compiler errors on the run's summary page (red boxes on the code lines)
+      - name: Show the real error
+        if: failure()
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'build.log'
+          if (-not (Test-Path $log)) { Write-Host "The failure happened before the build step - open the red step above to see its message."; exit 0 }
+          $errs = Select-String -Path $log -Pattern ': error [A-Za-z]+[0-9]+' | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique | Select-Object -First 20
+          $ws = $env:GITHUB_WORKSPACE
+          $lines = @('### Why the build failed', '```')
+          foreach ($e in $errs) { $lines += ($e -replace '\s*\[[^\]]*\.csproj\]', '').Replace($ws, '') }
+          $lines += '```'
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          foreach ($e in ($errs | Select-Object -First 10)) {
+            $m = [regex]::Match($e, '^(?<file>.*?)\((?<line>\d+),(?<col>\d+)\): error (?<msg>.*?)(\s*\[[^\]]*\.csproj\])?$')
+            if ($m.Success) {
+              $f = $m.Groups['file'].Value.Replace($ws, '').TrimStart('\', '/').Replace('\', '/')
+              $msg = $m.Groups['msg'].Value.Replace('%', '%25')
+              Write-Host "::error file=$f,line=$($m.Groups['line'].Value),col=$($m.Groups['col'].Value),title=Build error::$msg"
+            } else {
+              Write-Host "::error title=Build error::$($e.Replace('%', '%25'))"
+            }
+          }
+          exit 0
+
+      - name: Upload the full build log (only when it failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+
+      - name: Package
+        run: |
+          $proj = $env:PROJECT_DIR
+          $ver = '1.0.0'
+          try {
+            $v = ([xml](Get-Content "$proj/RecSnap.csproj")).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+            if ($v) { $ver = "$v".Trim() }
+          } catch { }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "$proj/publish/RecSnap.exe" "dist/RecSnap-$ver.exe"
+
+          $stage = Join-Path $env:RUNNER_TEMP 'portable'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$proj/publish/RecSnap.exe" $stage
+          $ff = Join-Path $env:RUNNER_TEMP 'ffmpeg.exe'
+          if (Test-Path $ff) { Copy-Item $ff $stage }
+          if (Test-Path "$proj/README.md") { Copy-Item "$proj/README.md" $stage }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/RecSnap-$ver-Windows-Portable.zip" -Force
+          Get-ChildItem dist | ForEach-Object { Write-Host ("{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RecSnap-Windows
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
